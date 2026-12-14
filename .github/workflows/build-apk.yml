@@ -1,0 +1,107 @@
+name: Neha - Auto Extract and Build APK
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - main
+
+permissions:
+  contents: read
+
+env:
+  ANDROID_COMPILE_SDK: '35'
+  ANDROID_BUILD_TOOLS: '35.0.0'
+  GRADLE_VERSION: '8.9'
+
+jobs:
+  build:
+    name: Extract project and build APK
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v4
+
+      - name: Install Android SDK packages
+        shell: bash
+        run: |
+          set -euo pipefail
+          sdkmanager --install \
+            "platform-tools" \
+            "platforms;android-${ANDROID_COMPILE_SDK}" \
+            "build-tools;${ANDROID_BUILD_TOOLS}"
+
+      - name: Extract Neha project from ZIP
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          ZIP_FILE="${GITHUB_WORKSPACE}/Neha-Android-Project.zip"
+          if [[ ! -f "$ZIP_FILE" ]]; then
+            echo "ERROR: Neha-Android-Project.zip was not found in the repository root."
+            echo "Upload the ZIP beside this .github folder, not inside another folder."
+            exit 1
+          fi
+
+          EXTRACT_DIR="${RUNNER_TEMP}/neha-extracted"
+          mkdir -p "$EXTRACT_DIR"
+          unzip -q "$ZIP_FILE" -d "$EXTRACT_DIR"
+
+          SETTINGS_FILE="$(find "$EXTRACT_DIR" -type f -name settings.gradle.kts -print -quit)"
+          if [[ -z "$SETTINGS_FILE" ]]; then
+            echo "ERROR: settings.gradle.kts was not found inside the ZIP."
+            exit 1
+          fi
+
+          PROJECT_DIR="$(dirname "$SETTINGS_FILE")"
+          if [[ ! -f "$PROJECT_DIR/app/build.gradle.kts" ]]; then
+            echo "ERROR: app/build.gradle.kts is missing from the extracted project."
+            exit 1
+          fi
+          if [[ ! -f "$PROJECT_DIR/app/src/main/AndroidManifest.xml" ]]; then
+            echo "ERROR: AndroidManifest.xml is missing from the extracted project."
+            exit 1
+          fi
+
+          # Copy the project contents into the GitHub workspace root.
+          cp -a "$PROJECT_DIR"/. "$GITHUB_WORKSPACE"/
+
+          echo "Project extracted into: $GITHUB_WORKSPACE"
+          test -f "$GITHUB_WORKSPACE/settings.gradle.kts"
+          test -f "$GITHUB_WORKSPACE/app/build.gradle.kts"
+
+          if [[ -f "$GITHUB_WORKSPACE/app/src/main/assets/character.glb" ]]; then
+            echo "Bundled 3D character model found."
+          else
+            echo "WARNING: character.glb is not present in the ZIP."
+          fi
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: ${{ env.GRADLE_VERSION }}
+
+      - name: Build debug APK
+        shell: bash
+        run: |
+          set -euo pipefail
+          gradle --no-daemon --stacktrace assembleDebug
+
+      - name: Upload debug APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: Neha-debug-apk
+          path: app/build/outputs/apk/debug/app-debug.apk
+          if-no-files-found: error
+          retention-days: 14
